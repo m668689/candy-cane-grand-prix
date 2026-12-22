@@ -1,34 +1,27 @@
 // Deterministic screenshot scenes and the in-browser self-test.
 // ?shot=race|grid|item|finish freezes a real simulated moment —
 // the same fixed-step autopilot the Node tests drive — so the
-// screenshots are honest renders of the game's own code.
+// screenshots are honest renders of the game's own code. Items in
+// a scene are staged only through the real useItem path (a state
+// reachable in play), and every banner is the game's own toast
+// with its normal duration, so times, laps, positions and the
+// progress strip always agree with each other.
 // ?selftest=1 runs three full autopilot races and reports.
 
 import { ordinal } from './config.js';
-import { createRace, giveItem, runAutopilotRace, stepRace, useItem } from './race.js';
+import { createRace, runAutopilotRace, stepRace, useItem } from './race.js';
 
 function advance(race, seconds) {
   const steps = Math.round(seconds * 60);
   for (let i = 0; i < steps; i++) stepRace(race, null, 1 / 60);
 }
 
-// Put a snowball in the air from the nearest rival behind the
-// player, homing the way a real throw does, and step a few frames
-// so it is visibly mid-flight.
-function snowballInFlight(race) {
-  // A thrower far enough back that the ball is still travelling
-  // when the shutter falls, close enough to read as a threat.
-  const behind = race.karts
-    .filter((k) => !k.isPlayer
-      && race.player.progress - k.progress > 55
-      && race.player.progress - k.progress < 190)
-    .sort((a, b) => b.progress - a.progress)[0]
-    || race.karts.filter((k) => !k.isPlayer && k.progress < race.player.progress)
-      .sort((a, b) => b.progress - a.progress)[0];
-  if (!behind) return;
-  behind.item = 'snowball';
-  useItem(race, behind);
-  advance(race, 0.05); // three frames: clear of the thrower, not yet home
+function raceAt(seed, seconds) {
+  const race = createRace(seed, { autopilotPlayer: true });
+  while (race.phase === 'countdown' || race.time < seconds) {
+    stepRace(race, null, 1 / 60);
+  }
+  return race;
 }
 
 export function shotScene(name) {
@@ -38,29 +31,46 @@ export function shotScene(name) {
     return { race, screen: 'race', time: 1.75 };
   }
   if (name === 'item') {
-    const race = createRace(3, { autopilotPlayer: true });
-    // Into lap 2, the moment a gift box hands over a Star Boost.
-    while (!(race.player.lap >= 2 && race.time > 15.5)) stepRace(race, null, 1 / 60);
-    race.player.item = 'star';
-    race.player.itemDelay = 99; // hold it for the camera
-    snowballInFlight(race);
-    race.message = { text: 'Star Boost — SPACE to use', until: race.time + 99 };
+    // Lap 2, third place: the player's Bubble Shield is up and
+    // their snowball has just connected — victim spinning with a
+    // HIT! flash, "DIRECT HIT!" banner still inside its normal
+    // toast window. Shield-then-snowball is a reachable state:
+    // the shield timer keeps running while a new item is held.
+    const race = raceAt(8, 26);
+    race.player.item = 'shield';
+    useItem(race, race.player);
+    race.player.item = 'snowball';
+    useItem(race, race.player);
+    for (let i = 0; i < 72; i++) {
+      stepRace(race, null, 1 / 60);
+      if (race.karts.some((k) => k.hitTimer > 0.72)) break;
+    }
     race.events.length = 0;
     return { race, screen: 'race', time: race.time };
   }
   if (name === 'finish') {
-    const { race } = runAutopilotRace(23);
+    // A real autopilot result (seed 18: player wins in ~41.1s,
+    // field spread ~2.3s — inside the six-seed test range).
+    const { race } = runAutopilotRace(18);
     race.events.length = 0;
     return { race, screen: 'race', time: race.time };
   }
-  // Default 'race': mid-race pack on lap 2, snowball flying, a
-  // shield in the player's item slot — the cover shot.
-  const race = createRace(3, { autopilotPlayer: true });
-  while (race.time < 26.9) stepRace(race, null, 1 / 60);
-  giveItem(race, race.player, 'shield');
-  race.player.itemDelay = 99; // hold it for the camera
-  snowballInFlight(race);
-  race.message = { text: 'LAP 2 / 3', until: race.time + 99 };
+  // Default 'race' cover: lap 2, third place, the pack strung
+  // through the left chicane with the player clear of it. The player has just fired a Comet
+  // Boost (star glow, speed streaks, banner in its normal window)
+  // and a rival behind has a snowball in flight toward the pack.
+  const race = raceAt(8, 25.5);
+  race.player.item = 'comet';
+  useItem(race, race.player);
+  advance(race, 0.25);
+  const thrower = race.karts
+    .filter((k) => !k.isPlayer && race.player.progress - k.progress > 150)
+    .sort((a, b) => b.progress - a.progress)[0];
+  if (thrower) {
+    thrower.item = 'snowball';
+    useItem(race, thrower);
+  }
+  advance(race, 0.22);
   race.events.length = 0;
   return { race, screen: 'race', time: race.time };
 }

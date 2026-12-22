@@ -153,19 +153,24 @@ function atFraction(frac, lane = 0) {
 }
 
 // Three rows of gift boxes, three lanes each: the item pickups.
+// Lanes are staggered along the road as well as across it, so the
+// three boxes in a row never overlap each other on screen.
 export const ITEM_ROWS = [0.16, 0.43, 0.71];
 export const ITEM_BOX_SPOTS = ITEM_ROWS.flatMap((frac) =>
-  [-27, 0, 27].map((lane) => {
-    const p = atFraction(frac, lane);
-    return { x: p.x, y: p.y, s: frac * TRACK_LENGTH, lane };
+  [-29, 0, 29].map((lane, i) => {
+    const s = frac * TRACK_LENGTH + (i - 1) * 32;
+    const p = pointAt(s, lane);
+    return { x: p.x, y: p.y, s, lane };
   }),
 );
 
-// Boost pads: chevron strips that kick a kart forward.
+// Boost pads: chevron strips that kick a kart forward. (The
+// third pad is offset to the inside lane so it stays clear of
+// the grid slots that now wrap the left-hand bend.)
 export const BOOST_PADS = [
   { frac: 0.3, lane: -14 },
   { frac: 0.58, lane: 16 },
-  { frac: 0.87, lane: 0 },
+  { frac: 0.87, lane: -24 },
 ].map(({ frac, lane }) => {
   const p = atFraction(frac, lane);
   return { x: p.x, y: p.y, angle: p.angle, s: frac * TRACK_LENGTH, lane };
@@ -194,11 +199,16 @@ export function onIce(x, y) {
   return false;
 }
 
-// Grid slots behind the start line: four rows of two, staggered.
+// Grid slots behind the start line: four rows of two. Rows are 84px
+// of arc apart and the outside column sits 40px further back, so
+// even where the grid wraps the left-hand bend (whose inside edge
+// compresses arc length) the closest two kart centres stay ~59px
+// apart — more than a kart length. Measured in STATUS.md.
 export function gridSlot(slot) {
   const row = Math.floor(slot / 2);
-  const lane = slot % 2 === 0 ? -24 : 24;
-  const s = -26 - row * 46;
+  const col = slot % 2;
+  const lane = col === 0 ? -24 : 24;
+  const s = -32 - row * 84 - col * 40;
   const p = pointAt(s, lane);
   return { x: p.x, y: p.y, angle: p.angle, s, lane };
 }
@@ -218,7 +228,7 @@ export const TREES = [
   [540, 430, 26], [330, 575, 28], [898, 538, 30], [640, 585, 24],
   [70, 300, 34], [70, 680, 30], [1215, 620, 34], [1210, 110, 30],
   [480, 52, 26], [760, 62, 30], [1050, 70, 26], [250, 90, 28],
-  [468, 300, 22], [795, 375, 22], [585, 505, 20], [880, 255, 20],
+  [468, 300, 22], [795, 375, 22], [560, 585, 20], [880, 255, 20],
 ].map(([x, y, r]) => ({ x, y, r }));
 
 export const SNOWMEN = [

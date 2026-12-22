@@ -3,7 +3,9 @@
 // layer — gift boxes, karts, snowballs, particles, HUD and screens.
 // Pure canvas 2D, every shape procedural, no image assets.
 
-import { LAPS, TRACK_WIDTH, VIEW_H, VIEW_W, formatTime, ordinal } from './config.js';
+import {
+  LAPS, SNOWBALL, TRACK_WIDTH, VIEW_H, VIEW_W, formatTime, ordinal,
+} from './config.js';
 import { hash01 } from './random.js';
 import {
   BOOST_PADS, HALF_WIDTH, HOUSES, ICE_PATCHES, POND, SAMPLES, SNOWMEN,
@@ -104,19 +106,50 @@ function drawSnowGround(ctx) {
   ctx.restore();
 }
 
+// Offset point from a centreline sample, with the inside offset
+// clamped on tight bends: where the centreline radius is smaller
+// than the offset, an unclamped inner edge folds back on itself and
+// pinches into a white spike. Clamping keeps a small positive
+// inner radius, so curbs and edge lines sweep the hairpin cleanly.
+function offsetPoint(sample, lane) {
+  let mag = Math.abs(lane);
+  const n = SAMPLES.length;
+  const i = SAMPLES.indexOf(sample);
+  const a = SAMPLES[(i - 3 + n) % n];
+  const b = SAMPLES[(i + 3) % n];
+  let dTheta = b.angle - a.angle;
+  while (dTheta > Math.PI) dTheta -= Math.PI * 2;
+  while (dTheta < -Math.PI) dTheta += Math.PI * 2;
+  // Positive lane is the right side; a right turn (dTheta > 0 in
+  // screen coordinates) puts the bend centre on that side.
+  if (Math.abs(dTheta) > 0.001 && Math.sign(lane) === Math.sign(dTheta)) {
+    const ds = 6 * (TRACK_LENGTH / n);
+    const radius = ds / Math.abs(dTheta);
+    mag = Math.min(mag, Math.max(12, radius - 7));
+  }
+  const signed = Math.sign(lane) * mag;
+  return { x: sample.x - sample.ty * signed, y: sample.y + sample.tx * signed };
+}
+
 function drawTrackSurface(ctx) {
-  // Candy-cane curbs: alternating red and white segments wider than
-  // the asphalt, so the edge reads from across the room.
-  ctx.lineCap = 'round';
-  for (let i = 0; i < SAMPLES.length; i += 3) {
+  // Candy-cane curbs: alternating red and white ribbon segments
+  // wider than the asphalt, so the edge reads from across the room.
+  const curbLane = HALF_WIDTH + 8.5;
+  for (let i = 0; i < SAMPLES.length; i += 2) {
     const a = SAMPLES[i];
-    const b = SAMPLES[(i + 3) % SAMPLES.length];
-    ctx.strokeStyle = Math.floor(i / 3) % 2 === 0 ? '#d93a4a' : '#fff6f0';
-    ctx.lineWidth = TRACK_WIDTH + 17;
+    const b = SAMPLES[(i + 2) % SAMPLES.length];
+    const aOut = offsetPoint(a, curbLane);
+    const bOut = offsetPoint(b, curbLane);
+    const aIn = offsetPoint(a, -curbLane);
+    const bIn = offsetPoint(b, -curbLane);
+    ctx.fillStyle = Math.floor(i / 3) % 2 === 0 ? '#d93a4a' : '#fff6f0';
     ctx.beginPath();
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-    ctx.stroke();
+    ctx.moveTo(aIn.x, aIn.y);
+    ctx.lineTo(aOut.x, aOut.y);
+    ctx.lineTo(bOut.x, bOut.y);
+    ctx.lineTo(bIn.x, bIn.y);
+    ctx.closePath();
+    ctx.fill();
   }
   // Asphalt with a soft centre sheen.
   centrelinePath(ctx);
@@ -127,9 +160,15 @@ function drawTrackSurface(ctx) {
   ctx.strokeStyle = '#454f6b';
   ctx.lineWidth = TRACK_WIDTH - 22;
   ctx.stroke();
-  // Edge lines.
+  // Edge lines, following the clamped offset so they never spike.
   for (const lane of [-HALF_WIDTH + 4, HALF_WIDTH - 4]) {
-    centrelinePath(ctx, lane);
+    ctx.beginPath();
+    for (let i = 0; i < SAMPLES.length; i += 2) {
+      const p = offsetPoint(SAMPLES[i], lane);
+      if (i === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    }
+    ctx.closePath();
     ctx.strokeStyle = 'rgba(255,255,255,0.85)';
     ctx.lineWidth = 3;
     ctx.stroke();
@@ -211,7 +250,8 @@ function drawStartAndGrid(ctx) {
     }
   }
   ctx.restore();
-  // Grid slots behind the line, numbered.
+  // Grid slot boxes behind the line (numbers are drawn over the
+  // karts during the countdown, beside each slot — see below).
   for (let slot = 0; slot < 8; slot++) {
     const g = gridSlot(slot);
     ctx.save();
@@ -219,11 +259,30 @@ function drawStartAndGrid(ctx) {
     ctx.rotate(g.angle);
     ctx.strokeStyle = 'rgba(255,255,255,0.9)';
     ctx.lineWidth = 3;
-    roundRect(ctx, -24, -17, 48, 34, 6);
+    roundRect(ctx, -31, -22, 62, 44, 7);
     ctx.stroke();
     ctx.restore();
-    text(ctx, String(slot + 1), g.x - Math.cos(g.angle) * 34, g.y - Math.sin(g.angle) * 34,
-      15, 'rgba(255,255,255,0.95)', 'center', DISPLAY);
+  }
+}
+
+// Slot numbers as badges beside each grid slot, drawn after the
+// karts so a kart can never cover its own number.
+function drawGridNumbers(ctx) {
+  for (let slot = 0; slot < 8; slot++) {
+    const g = gridSlot(slot);
+    const side = Math.sign(g.lane) || 1;
+    const nx = -Math.sin(g.angle) * side;
+    const ny = Math.cos(g.angle) * side;
+    const x = g.x + nx * 38;
+    const y = g.y + ny * 38;
+    ctx.fillStyle = 'rgba(16,22,40,0.92)';
+    ctx.beginPath();
+    ctx.arc(x, y, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#ffd93b';
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+    text(ctx, String(slot + 1), x, y + 0.5, 15, '#ffffff', 'center', DISPLAY);
   }
 }
 
@@ -496,7 +555,7 @@ function drawGiftBox(ctx, box, time, index) {
   ctx.beginPath();
   ctx.arc(0, 0, 21, 0, Math.PI * 2);
   ctx.stroke();
-  // Gift box with ribbon and a big question mark: the pickup read.
+  // Gift box with ribbon and a snowflake seal: the pickup read.
   ctx.fillStyle = '#ff5d8f';
   roundRect(ctx, -15, -15, 30, 30, 5);
   ctx.fill();
@@ -512,20 +571,93 @@ function drawGiftBox(ctx, box, time, index) {
   ctx.arc(-6, -18, 5.4, 0, Math.PI * 2);
   ctx.arc(6, -18, 5.4, 0, Math.PI * 2);
   ctx.stroke();
-  text(ctx, '?', 0, 1.5, 21, '#ffffff', 'center', DISPLAY);
+  // Snowflake seal over the ribbon cross.
+  ctx.strokeStyle = '#ffffff';
+  ctx.lineWidth = 2.7;
+  ctx.lineCap = 'round';
+  for (let arm = 0; arm < 6; arm++) {
+    const a = (arm * Math.PI) / 3 + Math.PI / 6;
+    const ex = Math.cos(a) * 9.5;
+    const ey = Math.sin(a) * 9.5;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(ex, ey);
+    ctx.stroke();
+    for (const sgn of [-1, 1]) {
+      const ba = a + sgn * 0.75;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * 5.6, Math.sin(a) * 5.6);
+      ctx.lineTo(Math.cos(a) * 5.6 + Math.cos(ba) * 4.2,
+        Math.sin(a) * 5.6 + Math.sin(ba) * 4.2);
+      ctx.stroke();
+    }
+  }
   ctx.restore();
 }
+
+// Kart sprite scale: drawn 1.38x the original art so the field
+// reads at a glance. Local art spans x -20.5..19.5 (40px) and
+// y -19.5..19.5 (39px), i.e. about 55x54px on screen.
+export const KART_SPRITE = { scale: 1.38, length: 55.2, width: 53.8 };
 
 export function drawKart(ctx, kart, time, scale = 1) {
   ctx.save();
   ctx.translate(kart.x, kart.y);
-  ctx.scale(scale, scale);
+  ctx.scale(scale * KART_SPRITE.scale, scale * KART_SPRITE.scale);
   // Shadow.
   ctx.fillStyle = 'rgba(20,26,44,0.32)';
   ctx.beginPath();
   ctx.ellipse(2.5, 5, 21, 12.5, kart.angle, 0, Math.PI * 2);
   ctx.fill();
   ctx.rotate(kart.angle);
+  // Player halo: a pulsing gold ring so YOU is always findable.
+  if (kart.isPlayer) {
+    ctx.strokeStyle = `rgba(255,217,59,${0.75 + Math.sin(time * 5) * 0.2})`;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 27, 22.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,0.9)';
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 24.6, 20.4, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  // Comet Boost: rotating star glow plus speed streaks trailing
+  // behind the kart — unmistakable next to a pad/drift boost.
+  if (kart.cometTimer > 0) {
+    const glow = ctx.createRadialGradient(0, 0, 4, 0, 0, 34);
+    glow.addColorStop(0, 'rgba(255,217,59,0.5)');
+    glow.addColorStop(1, 'rgba(255,217,59,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath();
+    ctx.arc(0, 0, 34, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,217,59,0.95)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const a = time * 2.6 + (i * Math.PI) / 5;
+      const r = i % 2 === 0 ? 27 : 17;
+      const px = Math.cos(a) * r;
+      const py = Math.sin(a) * r * 0.82;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,240,180,0.9)';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    for (let i = 0; i < 5; i++) {
+      const oy = -13 + i * 6.5;
+      const len = 26 + ((i * 37 + Math.floor(time * 24)) % 22);
+      ctx.beginPath();
+      ctx.moveTo(-21, oy);
+      ctx.lineTo(-21 - len, oy);
+      ctx.stroke();
+    }
+  }
   // Boost flame.
   if (kart.boostTimer > 0) {
     const flicker = 16 + Math.sin(time * 46 + kart.index * 3) * 6;
@@ -543,27 +675,30 @@ export function drawKart(ctx, kart, time, scale = 1) {
   }
   // Wheels.
   ctx.fillStyle = '#191c26';
-  for (const [wx, wy] of [[11, -13.5], [11, 13.5], [-12, -14], [-12, 14]]) {
-    roundRect(ctx, wx - 6, wy - 3.6, 12, 7.2, 3);
+  for (const [wx, wy, ww, wh] of [
+    [10.5, -13.5, 14, 9], [10.5, 13.5, 14, 9],
+    [-11, -14.5, 15, 10], [-11, 14.5, 15, 10],
+  ]) {
+    roundRect(ctx, wx - ww / 2, wy - wh / 2, ww, wh, 3.4);
     ctx.fill();
   }
   ctx.fillStyle = '#e8ecf4';
-  for (const [wx, wy] of [[11, -13.5], [11, 13.5], [-12, -14], [-12, 14]]) {
+  for (const [wx, wy] of [[10.5, -13.5], [10.5, 13.5], [-11, -14.5], [-11, 14.5]]) {
     ctx.beginPath();
-    ctx.arc(wx, wy, 2.2, 0, Math.PI * 2);
+    ctx.arc(wx, wy, 2.9, 0, Math.PI * 2);
     ctx.fill();
   }
   // Body: tapered nose, side pods, rear wing.
   ctx.fillStyle = kart.color;
   ctx.beginPath();
-  ctx.moveTo(21, 0);
-  ctx.quadraticCurveTo(20, -9, 9, -11);
-  ctx.lineTo(-9, -12.5);
-  ctx.quadraticCurveTo(-18, -12, -18, -6);
-  ctx.lineTo(-18, 6);
-  ctx.quadraticCurveTo(-18, 12, -9, 12.5);
-  ctx.lineTo(9, 11);
-  ctx.quadraticCurveTo(20, 9, 21, 0);
+  ctx.moveTo(19.5, 0);
+  ctx.quadraticCurveTo(18.5, -9.5, 8, -11.5);
+  ctx.lineTo(-8, -13);
+  ctx.quadraticCurveTo(-16.5, -12.5, -16.5, -6);
+  ctx.lineTo(-16.5, 6);
+  ctx.quadraticCurveTo(-16.5, 12.5, -8, 13);
+  ctx.lineTo(8, 11.5);
+  ctx.quadraticCurveTo(18.5, 9.5, 19.5, 0);
   ctx.closePath();
   ctx.fill();
   ctx.strokeStyle = 'rgba(20,26,44,0.55)';
@@ -572,10 +707,10 @@ export function drawKart(ctx, kart, time, scale = 1) {
   // Nose stripe and side pods.
   ctx.fillStyle = 'rgba(255,255,255,0.92)';
   ctx.beginPath();
-  ctx.moveTo(20.5, 0);
-  ctx.quadraticCurveTo(15, -4.6, 6, -5);
-  ctx.lineTo(6, 5);
-  ctx.quadraticCurveTo(15, 4.6, 20.5, 0);
+  ctx.moveTo(19, 0);
+  ctx.quadraticCurveTo(14, -4.8, 5.5, -5.2);
+  ctx.lineTo(5.5, 5.2);
+  ctx.quadraticCurveTo(14, 4.8, 19, 0);
   ctx.closePath();
   ctx.fill();
   ctx.fillStyle = 'rgba(20,26,44,0.28)';
@@ -585,88 +720,198 @@ export function drawKart(ctx, kart, time, scale = 1) {
   ctx.fill();
   // Seat and driver.
   ctx.fillStyle = '#232839';
-  roundRect(ctx, -13, -8, 15, 16, 5);
+  roundRect(ctx, -13.5, -8.6, 16, 17.2, 5);
   ctx.fill();
   ctx.fillStyle = kart.color;
   ctx.beginPath();
-  ctx.ellipse(-3.5, 0, 7.6, 6.8, 0, 0, Math.PI * 2);
+  ctx.ellipse(-4, 0, 8.4, 7.6, 0, 0, Math.PI * 2);
   ctx.fill();
-  // Helmet with stripe and visor.
+  // Helmet with stripe and visor — big enough to read as a driver.
   ctx.fillStyle = kart.helmet;
   ctx.beginPath();
-  ctx.arc(-2.5, 0, 6.6, 0, Math.PI * 2);
+  ctx.arc(-2.5, 0, 7.6, 0, Math.PI * 2);
   ctx.fill();
-  ctx.strokeStyle = 'rgba(20,26,44,0.4)';
-  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = 'rgba(20,26,44,0.45)';
+  ctx.lineWidth = 1.7;
   ctx.stroke();
   ctx.fillStyle = kart.color;
-  ctx.fillRect(-9.1, -2.1, 13.2, 4.2);
+  ctx.fillRect(-10.1, -2.4, 15.2, 4.8);
   ctx.fillStyle = '#232839';
   ctx.beginPath();
-  ctx.ellipse(2.6, 0, 3, 4.6, 0, 0, Math.PI * 2);
+  ctx.ellipse(3.4, 0, 3.4, 5.4, 0, 0, Math.PI * 2);
   ctx.fill();
   // Steering wheel.
   ctx.strokeStyle = '#191c26';
-  ctx.lineWidth = 2.4;
+  ctx.lineWidth = 2.6;
   ctx.beginPath();
-  ctx.arc(6.5, 0, 4.4, 0, Math.PI * 2);
+  ctx.arc(7.2, 0, 5, 0, Math.PI * 2);
   ctx.stroke();
   // Rear wing on struts.
   ctx.fillStyle = '#232839';
-  ctx.fillRect(-19.5, -6, 3, 3.4);
-  ctx.fillRect(-19.5, 2.6, 3, 3.4);
+  ctx.fillRect(-17.5, -6, 3, 3.4);
+  ctx.fillRect(-17.5, 2.6, 3, 3.4);
   ctx.fillStyle = kart.color;
-  roundRect(ctx, -23, -13, 6.5, 26, 2.6);
+  roundRect(ctx, -20.5, -13.5, 6, 27, 2.6);
   ctx.fill();
   ctx.strokeStyle = 'rgba(20,26,44,0.55)';
   ctx.lineWidth = 1.8;
   ctx.stroke();
   ctx.restore();
 
-  // Shield bubble and spin stars ride above the kart, unrotated.
+  // Shield bubble, block flash, spin stars and HIT! ride above
+  // the kart, unrotated. The shield is a complete double outline —
+  // solid ring plus a rotating dashed ring — so it reads instantly.
   if (kart.shieldTimer > 0) {
     ctx.save();
     ctx.translate(kart.x, kart.y);
-    ctx.fillStyle = 'rgba(120,220,255,0.22)';
-    ctx.strokeStyle = 'rgba(160,235,255,0.95)';
-    ctx.lineWidth = 2.6;
+    const r = 36 + Math.sin(time * 5) * 1.8;
+    ctx.fillStyle = 'rgba(120,220,255,0.16)';
     ctx.beginPath();
-    ctx.arc(0, 0, 27 + Math.sin(time * 5) * 1.6, 0, Math.PI * 2);
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fill();
+    ctx.strokeStyle = 'rgba(150,232,255,0.98)';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.fillStyle = 'rgba(255,255,255,0.75)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+    ctx.lineWidth = 2.2;
+    ctx.setLineDash([11, 8]);
+    ctx.lineDashOffset = -time * 34;
     ctx.beginPath();
-    ctx.ellipse(-10, -13, 7, 4, -0.7, 0, Math.PI * 2);
+    ctx.arc(0, 0, r - 5.5, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(255,255,255,0.8)';
+    ctx.beginPath();
+    ctx.ellipse(-13, -17, 9, 5, -0.7, 0, Math.PI * 2);
     ctx.fill();
+    ctx.restore();
+  }
+  if (kart.blockTimer > 0) {
+    ctx.save();
+    ctx.translate(kart.x, kart.y);
+    const t = 0.95 - kart.blockTimer;
+    ctx.strokeStyle = `rgba(150,232,255,${Math.max(0, kart.blockTimer)})`;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(0, 0, 34 + t * 52, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.font = `bold 20px ${DISPLAY}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = '#ffffff';
+    ctx.strokeText('BLOCKED!', 0, -52);
+    ctx.fillStyle = '#1b7fa8';
+    ctx.fillText('BLOCKED!', 0, -52);
     ctx.restore();
   }
   if (kart.spinTimer > 0) {
     ctx.save();
-    ctx.translate(kart.x, kart.y - 24);
+    ctx.translate(kart.x, kart.y - 36);
     for (let i = 0; i < 3; i++) {
       const a = time * 9 + (i * Math.PI * 2) / 3;
-      text(ctx, '★', Math.cos(a) * 15, Math.sin(a) * 5, 15, '#ffd93b');
+      text(ctx, '★', Math.cos(a) * 17, Math.sin(a) * 6, 17, '#ffd93b');
     }
+    ctx.restore();
+  }
+  if (kart.hitTimer > 0) {
+    ctx.save();
+    ctx.translate(kart.x, kart.y - 58);
+    ctx.font = `bold 24px ${DISPLAY}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = '#ffffff';
+    ctx.strokeText('HIT!', 0, 0);
+    ctx.fillStyle = '#d93a4a';
+    ctx.fillText('HIT!', 0, 0);
     ctx.restore();
   }
 }
 
+// Name-tag layout with anti-overlap. Priority: YOU first (never
+// moved, never hidden), then the nearest rival, then the rest by
+// distance to the player. Each tag tries vertical staggers (and
+// small horizontal nudges) until it clears every placed tag; an AI
+// tag that fits nowhere is hidden rather than stacked. During the
+// countdown only YOU is labelled — the grid numbers carry the rest.
+export function layoutNameTags(race) {
+  const player = race.player;
+  const labelOf = (kart) => (kart.isPlayer ? '▼ YOU' : kart.name);
+  const widthOf = (kart) => (kart.isPlayer ? 66 : labelOf(kart).length * 6.9 + 27);
+  const dist = (kart) => Math.hypot(kart.x - player.x, kart.y - player.y);
+  const rivals = race.karts.filter((k) => !k.isPlayer)
+    .sort((a, b) => dist(a) - dist(b));
+  const ordered = race.phase === 'countdown' ? [player] : [player, ...rivals];
+  const placed = [];
+  const result = [];
+  ordered.forEach((kart, rank) => {
+    const w = widthOf(kart);
+    const h = kart.isPlayer ? 22 : 20;
+    const baseY = kart.y - 46;
+    const dys = kart.isPlayer ? [0]
+      : rank === 1 ? [0, -25, 25, -50, 50, -75, 75]
+        : [0, -25, 25, -50, 50];
+    const dxs = kart.isPlayer ? [0] : [0, -20, 20, -40, 40];
+    let chosen = null;
+    let leastOverlap = null;
+    for (const dy of dys) {
+      for (const dx of dxs) {
+        const box = { x: kart.x + dx - w / 2, y: baseY + dy - h / 2, w, h };
+        if (box.y < 70) continue; // keep clear of the HUD bar
+        let overlap = 0;
+        for (const other of placed) {
+          const ox = Math.min(box.x + box.w, other.x + other.w)
+            - Math.max(box.x, other.x);
+          const oy = Math.min(box.y + box.h, other.y + other.h)
+            - Math.max(box.y, other.y);
+          if (ox > -2 && oy > -2) overlap += (ox + 2) * (oy + 2);
+        }
+        if (overlap === 0) { chosen = { ...box, dx, dy }; break; }
+        if (!leastOverlap || overlap < leastOverlap.overlap) {
+          leastOverlap = { ...box, dx, dy, overlap };
+        }
+      }
+      if (chosen) break;
+    }
+    // The nearest rival is always shown (least-overlap spot if the
+    // pack is truly solid); farther AI tags hide instead of stacking.
+    if (!chosen && rank <= 1) chosen = leastOverlap;
+    if (chosen) placed.push(chosen);
+    result.push({
+      kart,
+      label: labelOf(kart),
+      x: kart.x + (chosen ? chosen.dx : 0),
+      y: baseY + (chosen ? chosen.dy : 0),
+      w,
+      h,
+      hidden: !chosen,
+    });
+  });
+  return result;
+}
+
 function drawNameTags(ctx, race, time) {
-  for (const kart of race.karts) {
-    const label = kart.isPlayer ? '▼ YOU' : kart.name;
-    const bob = kart.isPlayer ? Math.sin(time * 5) * 2.4 : 0;
-    ctx.font = `bold ${kart.isPlayer ? 14 : 11}px ${FONT}`;
-    const w = ctx.measureText(label).width + 14;
-    const x = kart.x;
-    const y = kart.y - 34 + bob;
-    ctx.fillStyle = kart.isPlayer ? 'rgba(194,47,66,0.94)' : 'rgba(20,26,44,0.72)';
-    roundRect(ctx, x - w / 2, y - 10, w, 20, 9);
+  for (const tag of layoutNameTags(race)) {
+    if (tag.hidden) continue;
+    const { kart } = tag;
+    const bob = kart.isPlayer ? Math.sin(time * 5) * 2.2 : 0;
+    const y = tag.y + bob;
+    ctx.fillStyle = kart.isPlayer ? 'rgba(194,47,66,0.95)' : 'rgba(20,26,44,0.74)';
+    roundRect(ctx, tag.x - tag.w / 2, y - tag.h / 2, tag.w, tag.h, 9);
     ctx.fill();
+    if (kart.isPlayer) {
+      ctx.strokeStyle = '#ffd93b';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
     ctx.fillStyle = kart.color;
     ctx.beginPath();
-    ctx.arc(x - w / 2 + 9, y, 4, 0, Math.PI * 2);
+    ctx.arc(tag.x - tag.w / 2 + 10, y, 4.2, 0, Math.PI * 2);
     ctx.fill();
-    text(ctx, label, x + 5, y + 0.5, kart.isPlayer ? 14 : 11, '#ffffff');
+    text(ctx, tag.label, tag.x + 6, y + 0.5, kart.isPlayer ? 14.5 : 11.5, '#ffffff');
   }
 }
 
@@ -683,22 +928,48 @@ function drawParticles(ctx, race) {
 
 function drawSnowballs(ctx, race) {
   for (const ball of race.snowballs) {
+    // Fading tail so the flight path reads at a glance.
+    ball.trail.forEach((point, i) => {
+      const t = (i + 1) / ball.trail.length;
+      ctx.fillStyle = `rgba(190,228,250,${0.14 + t * 0.4})`;
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, 3 + t * 7.5, 0, Math.PI * 2);
+      ctx.fill();
+    });
     ctx.save();
     ctx.translate(ball.x, ball.y);
-    ctx.fillStyle = 'rgba(20,26,44,0.28)';
+    ctx.fillStyle = 'rgba(20,26,44,0.3)';
     ctx.beginPath();
-    ctx.ellipse(2, 7, 10, 4, 0, 0, Math.PI * 2);
+    ctx.ellipse(2, 10, 13, 5, 0, 0, Math.PI * 2);
     ctx.fill();
-    const g = ctx.createRadialGradient(-3, -3, 1.5, 0, 0, 10);
+    // Motion streaks opposite the velocity.
+    const speed = Math.hypot(ball.vx, ball.vy) || 1;
+    const ux = ball.vx / speed;
+    const uy = ball.vy / speed;
+    ctx.strokeStyle = 'rgba(160,215,245,0.85)';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    for (const off of [-6, 0, 6]) {
+      ctx.beginPath();
+      ctx.moveTo(-ux * 12 - uy * off, -uy * 12 + ux * off);
+      ctx.lineTo(-ux * 30 - uy * off, -uy * 30 + ux * off);
+      ctx.stroke();
+    }
+    const r = SNOWBALL.radius;
+    const g = ctx.createRadialGradient(-4, -4, 2, 0, 0, r);
     g.addColorStop(0, '#ffffff');
-    g.addColorStop(1, '#bfe0f2');
+    g.addColorStop(1, '#a9d4ee');
     ctx.fillStyle = g;
     ctx.beginPath();
-    ctx.arc(0, 0, 9.5, 0, Math.PI * 2);
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fill();
-    ctx.strokeStyle = '#8fc3e2';
-    ctx.lineWidth = 1.8;
+    ctx.strokeStyle = '#5ea8d4';
+    ctx.lineWidth = 2.8;
     ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';
+    ctx.beginPath();
+    ctx.arc(-4.5, -5, 3.4, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
   }
 }
@@ -708,7 +979,7 @@ function drawSnowballs(ctx, race) {
 function drawItemIcon(ctx, item, x, y, size) {
   ctx.save();
   ctx.translate(x, y);
-  if (item === 'star') {
+  if (item === 'comet') {
     ctx.fillStyle = '#ffd93b';
     ctx.strokeStyle = '#d99a16';
     ctx.lineWidth = 2;
@@ -724,6 +995,16 @@ function drawItemIcon(ctx, item, x, y, size) {
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
+    // Comet tail streaks.
+    ctx.strokeStyle = '#ffb03b';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    for (const off of [-0.45, 0, 0.45]) {
+      ctx.beginPath();
+      ctx.moveTo(-size * 0.55, size * off);
+      ctx.lineTo(-size * 1.35, size * off * 1.5);
+      ctx.stroke();
+    }
   } else if (item === 'snowball') {
     const g = ctx.createRadialGradient(-size * 0.3, -size * 0.3, 2, 0, 0, size);
     g.addColorStop(0, '#ffffff');
@@ -766,13 +1047,30 @@ function drawHud(ctx, race, muted) {
   ctx.fillRect(374, 12, 2, 34);
 
   const lapTime = race.phase === 'racing' ? race.time - player.lapStart : 0;
-  text(ctx, `TIME ${formatTime(race.time)}`, 478, 20, 17, '#ffffff');
+  text(ctx, `TIME ${formatTime(race.time)}`, 494, 19, 19.5, '#ffffff', 'center', DISPLAY);
   text(ctx, `LAP ${formatTime(lapTime)}   BEST ${formatTime(player.bestLap ?? NaN)}`,
-    478, 42, 14.5, '#bcd6f2');
+    490, 43, 16, '#ffd93b', 'center', DISPLAY);
 
-  text(ctx, 'CANDY CANE GRAND PRIX', 706, 21, 16.5, '#ff8fb3', 'center', DISPLAY);
-  text(ctx, muted ? 'M unmute · P pause · R restart' : 'SPACE item · SHIFT drift · P pause',
-    706, 42, 13.5, '#bcd6f2');
+  text(ctx, 'CANDY CANE GRAND PRIX', 732, 20, 16.5, '#ff8fb3', 'center', DISPLAY);
+  // While racing the second line carries race information, not the
+  // controls (those live on the title screen and the countdown).
+  let subLine;
+  if (race.phase === 'countdown') {
+    subLine = 'SPACE item · SHIFT drift · P pause';
+  } else {
+    const leader = [...race.karts].sort((a, b) => b.progress - a.progress)[0];
+    if (leader.isPlayer) {
+      const second = [...race.karts].filter((k) => !k.isPlayer)
+        .sort((a, b) => b.progress - a.progress)[0];
+      const gap = Math.max(0, (player.progress - second.progress) / 255);
+      subLine = `YOU LEAD · ${second.name} +${gap.toFixed(1)}s behind`;
+    } else {
+      const gap = Math.max(0, (leader.progress - player.progress) / 255);
+      subLine = `LEADER ${leader.name} · you +${gap.toFixed(1)}s`;
+    }
+    if (muted) subLine += ' · muted (M)';
+  }
+  text(ctx, subLine, 732, 43, 14.5, '#bcd6f2');
 
   // Item slot.
   const slotX = 922;
@@ -784,7 +1082,7 @@ function drawHud(ctx, race, muted) {
   ctx.stroke();
   if (player.item) {
     drawItemIcon(ctx, player.item, slotX + 30, 29, 16);
-    const names = { star: 'STAR BOOST', snowball: 'SNOWBALL', shield: 'SHIELD' };
+    const names = { comet: 'COMET BOOST', snowball: 'SNOWBALL', shield: 'SHIELD' };
     text(ctx, names[player.item], slotX + 118, 21, 16, '#ffffff');
     text(ctx, 'SPACE to use', slotX + 118, 40, 12.5, '#ffd93b');
   } else {
@@ -796,51 +1094,70 @@ function drawHud(ctx, race, muted) {
   text(ctx, `${kmh}`, 1186, 24, 27, '#ffffff', 'center', DISPLAY);
   text(ctx, 'km/h', 1186, 46, 12, '#bcd6f2');
 
-  // Bottom progress strip: every kart's race progress as a dot.
-  ctx.fillStyle = 'rgba(16,22,40,0.9)';
-  roundRect(ctx, 56, 750, VIEW_W - 112, 40, 12);
+  // Bottom progress strip: every kart's race progress as a marker.
+  // Markers keep a fixed colour, a fixed two-letter tag and a fixed
+  // row (by grid index, not by current order), so a close pack stays
+  // identifiable; YOU is larger, double-ringed and drawn on top.
+  ctx.fillStyle = 'rgba(16,22,40,0.92)';
+  roundRect(ctx, 56, 742, VIEW_W - 112, 50, 12);
   ctx.fill();
   ctx.strokeStyle = 'rgba(255,255,255,0.25)';
   ctx.lineWidth = 1.6;
   ctx.stroke();
-  const x0 = 150;
-  const x1 = 1130;
-  const y = 770;
-  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
-  ctx.lineWidth = 4;
+  const x0 = 170;
+  const x1 = 1122;
+  const rowY = [756, 778];
+  ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+  ctx.lineWidth = 3.4;
   ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(x0, y);
-  ctx.lineTo(x1, y);
-  ctx.stroke();
-  for (let lap = 1; lap < LAPS; lap++) {
-    const x = x0 + ((x1 - x0) * lap) / LAPS;
-    ctx.strokeStyle = 'rgba(255,217,59,0.8)';
-    ctx.lineWidth = 2.4;
+  for (const y of rowY) {
     ctx.beginPath();
-    ctx.moveTo(x, y - 8);
-    ctx.lineTo(x, y + 8);
+    ctx.moveTo(x0, y);
+    ctx.lineTo(x1, y);
     ctx.stroke();
   }
-  text(ctx, 'START', x0 - 42, y, 12.5, '#bcd6f2', 'center', DISPLAY);
-  text(ctx, '🏁', x1 + 34, y, 19, '#ffffff');
-  const total = LAPS * TRACK_LENGTH;
-  const sorted = [...race.karts].sort((a, b) => a.progress - b.progress);
-  sorted.forEach((kart, i) => {
-    const t = Math.max(0, Math.min(1, kart.progress / total));
-    const x = x0 + (x1 - x0) * t;
-    // Stagger the dots vertically so a close pack stays readable.
-    const dy = (i % 2 === 0 ? -1 : 1) * 7;
-    ctx.fillStyle = kart.color;
-    ctx.strokeStyle = kart.isPlayer ? '#ffffff' : 'rgba(16,22,40,0.8)';
-    ctx.lineWidth = kart.isPlayer ? 3 : 1.8;
+  for (let lap = 1; lap < LAPS; lap++) {
+    const x = x0 + ((x1 - x0) * lap) / LAPS;
+    ctx.strokeStyle = 'rgba(255,217,59,0.85)';
+    ctx.lineWidth = 2.4;
     ctx.beginPath();
-    ctx.arc(x, y + dy, kart.isPlayer ? 10.5 : 8, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.moveTo(x, rowY[0] - 9);
+    ctx.lineTo(x, rowY[1] + 9);
     ctx.stroke();
-    text(ctx, kart.isPlayer ? 'YOU' : kart.name[0], x, y + dy + 0.5,
-      kart.isPlayer ? 8.5 : 9.5, '#ffffff', 'center', DISPLAY);
-  });
+  }
+  text(ctx, 'START', x0 - 42, 767, 12.5, '#bcd6f2', 'center', DISPLAY);
+  text(ctx, '🏁', x1 + 34, 767, 19, '#ffffff');
+  const total = LAPS * TRACK_LENGTH;
+  const drawMarker = (kart) => {
+    const t = Math.max(0, Math.min(1, kart.progress / total));
+    // Fixed micro-offset per kart so markers in the same row
+    // stay individually readable even in a dead-heat pack.
+    const x = x0 + (x1 - x0) * t + ((kart.index >> 1) - 1.5) * 17;
+    const y = rowY[kart.index % 2];
+    const r = kart.isPlayer ? 11.5 : 9;
+    ctx.fillStyle = kart.color;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = kart.isPlayer ? '#ffd93b' : 'rgba(255,255,255,0.9)';
+    ctx.lineWidth = kart.isPlayer ? 3.2 : 1.8;
+    ctx.stroke();
+    if (kart.isPlayer) {
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(x, y, r + 3, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    markerTags.push({ kart, x, y });
+  };
+  const markerTags = [];
+  for (const kart of race.karts) if (!kart.isPlayer) drawMarker(kart);
+  drawMarker(player);
+  // Tags last, so every kart stays identifiable in a dead heat.
+  for (const { kart, x, y } of markerTags) {
+    text(ctx, kart.tag, x, y + 0.5, kart.isPlayer ? 8.5 : 8, '#ffffff', 'center', DISPLAY);
+  }
 }
 
 function drawToast(ctx, race) {
@@ -873,10 +1190,10 @@ function drawCountdown(ctx, race) {
   }
   if (n >= 1 && n <= 3) {
     ctx.save();
-    ctx.font = `bold 168px ${DISPLAY}`;
+    ctx.font = `bold 118px ${DISPLAY}`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.lineWidth = 16;
+    ctx.lineWidth = 12;
     ctx.strokeStyle = '#ffffff';
     ctx.strokeText(String(n), VIEW_W / 2, 392);
     ctx.fillStyle = '#d93a4a';
@@ -908,8 +1225,8 @@ function drawButton(ctx, rect, label, hover) {
   ctx.restore();
 }
 
-function panel(ctx, x, y, w, h) {
-  ctx.fillStyle = 'rgba(13,18,36,0.9)';
+function panel(ctx, x, y, w, h, solid = false) {
+  ctx.fillStyle = solid ? '#0d1224' : 'rgba(13,18,36,0.9)';
   roundRect(ctx, x, y, w, h, 22);
   ctx.fill();
   ctx.strokeStyle = 'rgba(255,217,59,0.85)';
@@ -927,7 +1244,7 @@ function drawTitle(ctx, race, hover) {
     VIEW_W / 2, 248, 18.5, '#ffd93b');
   const lines = [
     '🏁  Race 7 rivals over 3 laps — first across the line wins',
-    '🎁  Gift boxes hold a Star Boost, a Snowball or a Bubble Shield',
+    '🎁  Gift boxes hold a Comet Boost, a Snowball or a Bubble Shield',
     '❄️  Ice patches slide, boost pads kick, deep snow slows you',
     '🌀  Hold SHIFT through a bend to drift, release for a boost',
   ];
@@ -943,7 +1260,7 @@ function drawTitle(ctx, race, hover) {
   // The field, lined up under the panel text as a colour key.
   race.karts.forEach((kart, i) => {
     const x = VIEW_W / 2 - 245 + i * 70;
-    drawKart(ctx, { ...kart, x, y: 632, angle: -Math.PI / 2, boostTimer: 0, shieldTimer: 0, spinTimer: 0 }, 0);
+    drawKart(ctx, { ...kart, x, y: 632, angle: -Math.PI / 2, boostTimer: 0, cometTimer: 0, shieldTimer: 0, spinTimer: 0, hitTimer: 0, blockTimer: 0 }, 0);
   });
 }
 
@@ -958,9 +1275,11 @@ function drawPause(ctx, hover) {
 }
 
 function drawResults(ctx, race, hover, time) {
-  ctx.fillStyle = 'rgba(10,16,34,0.5)';
+  // Fully opaque backdrop: no live HUD or track shows through, so
+  // the classification times are the only numbers on screen.
+  ctx.fillStyle = 'rgba(8,12,26,0.82)';
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
-  panel(ctx, 262, 66, 756, 682);
+  panel(ctx, 262, 66, 756, 682, true);
   const playerPlace = race.player.finishPlace;
   text(ctx, '🏁 GRAND PRIX RESULTS 🏁', VIEW_W / 2, 112, 37, '#ffd93b', 'center', DISPLAY);
   text(ctx, playerPlace === 1
@@ -985,8 +1304,8 @@ function drawResults(ctx, race, hover, time) {
     ctx.lineWidth = 2;
     ctx.stroke();
     text(ctx, String(step.place), step.x, baseY - step.h / 2, 40, '#232839', 'center', DISPLAY);
-    drawKart(ctx, { ...kart, x: step.x, y: baseY - step.h - 30, angle: -Math.PI / 2, boostTimer: 0, shieldTimer: 0, spinTimer: 0 }, time, 1.25);
-    text(ctx, kart.isPlayer ? 'YOU' : kart.name, step.x, baseY - step.h - 74, 18, '#ffffff', 'center', DISPLAY);
+    drawKart(ctx, { ...kart, x: step.x, y: baseY - step.h - 34, angle: -Math.PI / 2, boostTimer: 0, cometTimer: 0, shieldTimer: 0, spinTimer: 0, hitTimer: 0, blockTimer: 0 }, time, 0.95);
+    text(ctx, kart.isPlayer ? 'YOU' : kart.name, step.x, baseY - step.h - 80, 18, '#ffffff', 'center', DISPLAY);
     text(ctx, formatTime(kart.finishTime), step.x, baseY + 20, 16, '#bcd6f2');
   }
 
@@ -1027,11 +1346,14 @@ export function drawScene(ctx, view) {
   for (const kart of byY) drawKart(ctx, kart, time);
   drawSnowballs(ctx, race);
   drawParticles(ctx, race);
+  if (screen === 'race' && race.phase === 'countdown') drawGridNumbers(ctx);
   if (screen === 'race' && race.phase !== 'finished') drawNameTags(ctx, race, time);
 
-  drawHud(ctx, race, muted);
+  // The results screen replaces the HUD entirely (frozen numbers
+  // behind a panel only invite misreading).
+  if (race.phase !== 'finished') drawHud(ctx, race, muted);
   if (screen === 'race') {
-    drawToast(ctx, race);
+    if (race.phase !== 'finished') drawToast(ctx, race);
     drawCountdown(ctx, race);
     if (race.player.wrongWay && race.phase === 'racing') {
       ctx.fillStyle = 'rgba(194,47,66,0.94)';

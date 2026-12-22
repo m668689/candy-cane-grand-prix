@@ -42,8 +42,12 @@ export function createRace(seed = 1, options = {}) {
       item: null,
       itemDelay: 0,
       boostTimer: 0,
+      cometTimer: 0, // Comet Boost glow/trail, distinct from pad boost
       shieldTimer: 0,
       spinTimer: 0,
+      hitTimer: 0, // 'HIT!' flash after a snowball connects
+      blockTimer: 0, // 'BLOCKED!' flash after a shield saves the kart
+      tag: spec.tag,
       spinDir: 1,
       driftTime: 0,
       drifting: false,
@@ -108,7 +112,7 @@ function spawnParticles(race, x, y, count, color, speed, life, size, gravity = 0
 
 function drawItem(race, kart) {
   const weights = ITEM_WEIGHTS[clamp(kart.position - 1, 0, 7)];
-  return race.rng.weighted(['star', 'snowball', 'shield'], weights);
+  return race.rng.weighted(['comet', 'snowball', 'shield'], weights);
 }
 
 export function giveItem(race, kart, item) {
@@ -122,11 +126,12 @@ export function useItem(race, kart) {
   if (!kart.item || kart.spinTimer > 0) return false;
   const item = kart.item;
   kart.item = null;
-  if (item === 'star') {
-    kart.boostTimer = Math.max(kart.boostTimer, KART.starBoostTime);
-    spawnParticles(race, kart.x, kart.y, 22, '#ffd93b', 130, 0.7, 4);
+  if (item === 'comet') {
+    kart.boostTimer = Math.max(kart.boostTimer, KART.cometBoostTime);
+    kart.cometTimer = KART.cometBoostTime;
+    spawnParticles(race, kart.x, kart.y, 26, '#ffd93b', 150, 0.7, 4.5);
     emit(race, 'boost', kart);
-    if (kart.isPlayer) toast(race, 'STAR BOOST!');
+    if (kart.isPlayer) toast(race, 'COMET BOOST!');
   } else if (item === 'shield') {
     kart.shieldTimer = KART.shieldTime;
     emit(race, 'shield', kart);
@@ -141,6 +146,7 @@ export function useItem(race, kart) {
       life: SNOWBALL.life,
       owner: kart.index,
       target: -1,
+      trail: [], // recent positions, drawn as a fading tail
     });
     emit(race, 'throw', kart);
     if (kart.isPlayer) toast(race, 'SNOWBALL AWAY!');
@@ -151,23 +157,26 @@ export function useItem(race, kart) {
 function hitKart(race, kart, byIndex) {
   if (kart.shieldTimer > 0) {
     kart.shieldTimer = 0;
+    kart.blockTimer = 0.95;
     spawnParticles(race, kart.x, kart.y, 18, '#9fe8ff', 150, 0.6, 4);
     emit(race, 'shieldBlock', kart);
     if (kart.isPlayer) toast(race, 'SHIELD BLOCKED IT!');
     return 'blocked';
   }
   if (kart.boostTimer > 0.9) {
-    // A star-boosting kart shrugs a snowball off.
+    // A comet-boosting kart shrugs a snowball off.
     spawnParticles(race, kart.x, kart.y, 12, '#ffd93b', 120, 0.5, 3);
     emit(race, 'shieldBlock', kart);
     return 'shrugged';
   }
   kart.spinTimer = KART.spinTime;
+  kart.hitTimer = 0.95;
   kart.spinDir = byIndex % 2 === 0 ? 1 : -1;
   kart.driftTime = 0;
   spawnParticles(race, kart.x, kart.y, 26, '#ffffff', 170, 0.8, 4.5);
   emit(race, 'hit', kart);
   if (kart.isPlayer) toast(race, 'SNOWBALL HIT!');
+  else if (byIndex === race.player.index) toast(race, 'DIRECT HIT!');
   return 'spun';
 }
 
@@ -260,6 +269,9 @@ function stepKart(race, kart, controls, dt) {
     spawnParticles(race, kart.x - nfx * 18, kart.y - nfy * 18, 2, '#ffd93b', 60, 0.32, 4);
   }
   if (kart.shieldTimer > 0) kart.shieldTimer -= dt;
+  if (kart.cometTimer > 0) kart.cometTimer -= dt;
+  if (kart.hitTimer > 0) kart.hitTimer -= dt;
+  if (kart.blockTimer > 0) kart.blockTimer -= dt;
   if (kart.itemDelay > 0) kart.itemDelay -= dt;
 
   // Boost pads kick once per pass (checked by proximity each step;
@@ -322,7 +334,7 @@ function completeLap(race, kart) {
     spawnParticles(race, kart.x, kart.y, 40, kart.color, 190, 1.1, 4.5, 60);
     emit(race, 'finish', kart);
     if (kart.isPlayer) {
-      toast(race, `FINISH — ${kart.finishPlace}${['st', 'nd', 'rd'][kart.finishPlace - 1] || 'th'}!`, 3);
+      toast(race, `FINISH — ${kart.finishPlace}${['st', 'nd', 'rd'][kart.finishPlace - 1] || 'th'}!`, 2.4);
       settleResults(race);
     }
   } else {
@@ -425,6 +437,8 @@ function stepSnowballs(race, dt) {
       ball.vy = Math.sin(have + turn) * speed;
       ball.target = best.index;
     }
+    ball.trail.push({ x: ball.x, y: ball.y });
+    if (ball.trail.length > 14) ball.trail.shift();
     ball.x += ball.vx * dt;
     ball.y += ball.vy * dt;
     if (race.rng.next() < 0.8) {

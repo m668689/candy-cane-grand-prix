@@ -78,15 +78,15 @@ test('honest lap counts and final lap finishes the race', () => {
   assert.ok(result.race.finishOrder.length === 8);
 });
 
-test('star boost raises speed well past the normal top', () => {
+test('comet boost raises speed well past the normal top', () => {
   const race = createRace(9);
   advance(race, 3.7); // countdown done
   const kart = race.player;
-  // Rolling on the bottom straight, flat out, then the star.
+  // Rolling on the bottom straight, flat out, then the comet.
   kart.x = 420; kart.y = 674; kart.angle = 0;
   kart.vx = 260; kart.vy = 0;
   kart.sampleIndex = nearestOnTrack(420, 674).index;
-  giveItem(race, kart, 'star');
+  giveItem(race, kart, 'comet');
   assert.equal(useItem(race, kart), true);
   assert.ok(kart.boostTimer > 2);
   const flatOut = { throttle: 1, steer: 0, drift: false, useItem: false };
@@ -95,8 +95,8 @@ test('star boost raises speed well past the normal top', () => {
     stepRace(race, flatOut, 1 / 60);
     peak = Math.max(peak, kart.forwardSpeed);
   }
-  assert.ok(peak > KART.topSpeed + 40, `peak ${peak.toFixed(0)} px/s under star`);
-  console.log(`star peak speed ${peak.toFixed(0)} px/s (top ${KART.topSpeed})`);
+  assert.ok(peak > KART.topSpeed + 40, `peak ${peak.toFixed(0)} px/s under comet`);
+  console.log(`comet peak speed ${peak.toFixed(0)} px/s (top ${KART.topSpeed})`);
 });
 
 test('snowball spins a rival; a shield blocks exactly one', () => {
@@ -104,12 +104,20 @@ test('snowball spins a rival; a shield blocks exactly one', () => {
   advance(race, 7);
   const thrower = race.karts[2];
   const victim = race.karts[1];
-  // Line the victim up directly ahead of the thrower.
+  // Line the victim up directly ahead of the thrower, and park the
+  // rest of the field far away so nobody intercepts the throw.
   victim.x = thrower.x + Math.cos(thrower.angle) * 90;
   victim.y = thrower.y + Math.sin(thrower.angle) * 90;
   victim.progress = thrower.progress + 90;
   victim.shieldTimer = 0;
   victim.boostTimer = 0;
+  victim.cometTimer = 0;
+  for (const kart of race.karts) {
+    if (kart === thrower || kart === victim) continue;
+    kart.x = 120 + kart.index * 24;
+    kart.y = 110;
+    kart.progress = thrower.progress - 600;
+  }
   thrower.item = 'snowball';
   useItem(race, thrower);
   let spun = false;
@@ -127,6 +135,14 @@ test('snowball spins a rival; a shield blocks exactly one', () => {
   victim2.y = thrower2.y + Math.sin(thrower2.angle) * 90;
   victim2.progress = thrower2.progress + 90;
   victim2.shieldTimer = KART.shieldTime;
+  victim2.boostTimer = 0;
+  victim2.cometTimer = 0;
+  for (const kart of race2.karts) {
+    if (kart === thrower2 || kart === victim2) continue;
+    kart.x = 120 + kart.index * 24;
+    kart.y = 110;
+    kart.progress = thrower2.progress - 600;
+  }
   thrower2.item = 'snowball';
   useItem(race2, thrower2);
   advance(race2, 1.2);

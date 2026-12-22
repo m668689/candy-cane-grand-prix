@@ -25,9 +25,10 @@ procedural WebAudio.
 - **You start 4th** in the red kart against seven rivals who hold a
   racing line, brake for bends, shift lane to overtake and spend
   their items. Gentle rubber-banding keeps the pack together.
-- **Gift boxes** in three rows of three hand out a **Star Boost**,
-  a homing **Snowball** (one spin, exactly once) or a **Bubble
-  Shield** that blocks one hit. Trailing racers draw more stars.
+- **Gift boxes** in three rows of three hand out a **Comet Boost**
+  (star-glow speed trail that shrugs off snowballs), a homing
+  **Snowball** (one spin, exactly once) or a **Bubble Shield** that
+  blocks one hit. Trailing racers draw more comets.
 - **Drifting**: hold SHIFT through a bend, release for a mini-boost.
 - **The circuit**: ice patches that slide, chevron boost pads, deep
   snow off the curbs that caps your speed, and quarter-lap
